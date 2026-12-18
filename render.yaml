@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: nckh-chatbot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: API_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: DB_PATH
+        value: artifacts/customers.db
+      - key: LOG_LEVEL
+        value: INFO
+      - key: RATE_LIMIT
+        value: 60/minute
+      - key: TRANSACTION_RATE_LIMIT
+        value: 20/minute
+      - key: MAX_CONCURRENT_INFERENCE
+        value: "2"
+      - key: XGBOOST_NTHREAD
+        value: "2"

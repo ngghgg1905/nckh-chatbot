@@ -1,0 +1,50 @@
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+
+# IDE / OS / Temp / Backup / Scratch files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.bak
+*.backup
+*.swp
+*.swo
+scratch/
+
+# Archives
+*.zip
+*.rar
+*.7z
+*.tar.gz
+
+# Runtime & test SQLite databases (keep data/seed_customers.json for deployment)
+artifacts/customers.db
+artifacts/*.db
+tests/*.db
+*.test.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Large non-runtime research files (kept locally, excluded from deploy repo)
+telecom_data_top10.csv
+NCKH-SV-2026-ĐT.docx

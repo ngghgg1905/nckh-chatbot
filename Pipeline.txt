@@ -1,0 +1,55 @@
+[Client: App/Chatbot]
+      |
+      | (1) Request: {MSISDN, Context: "Open_Chat"}
+      v
+[Backend Orchestrator] (API Service)
+      |
+      +--- (1.1) FAST CHECK LAYER (Kiểm tra nhanh) ------------------------+
+      |    - Check Cache/DB nhẹ: Khách vừa đăng ký gói trong 24h?          |--> [STOP]
+      |    - Check Blacklist: Khách từ chối nhận QC?                       |    Return Empty
+      |    - Nếu Pass --> Đi tiếp                                          |
+      |                                                                    |
+      +--- (2) DATA GATHERING (Thu thập dữ liệu - Async) ------------------+
+      |    |                                          |
+      |    v (2a) Get Static Features                 v (2b) Get Real-time Info
+      |  [Redis Feature Store]                      [OCS / Core System]
+      |  (Tuổi, Tỉnh, Avg Nạp tiền,                 (Số dư thực tế - Balance,
+      |   Lịch sử gói cước cũ)                       Data còn lại, Ngày hết hạn)
+      |                                                                    |
+      +--- (3) LOGIC BRANCHING (Phân nhánh xử lý) <------------------------+
+      |    |
+      |    +-- NHÁNH A: "HẾT TIỀN" (Balance < Min_Price_Package)
+      |    |   -> Không gọi AI Model Upsell.
+      |    |   -> Chuyển sang Rule-based: Gợi ý Nạp thẻ / Ứng tiền.
+      |    |
+      |    +-- NHÁNH B: "ĐỦ TIỀN" (Balance >= Min_Price_Package)
+      |        -> Gọi AI Pipeline.
+      |
+      +--- (4) AI INFERENCE (Chỉ chạy cho Nhánh B) ------------------------+
+      |    |
+      |    v (4a) Merge Features (Static + Realtime Balance)
+      |    v
+      |    v (4c) Model  (Recommendation): Mua gói nào? -> Package_Code
+      |
+      +--- (5) FINAL FILTER & ENRICHMENT ----------------------------------+
+      |    - Kiểm tra lần cuối: Gói gợi ý có trùng gói đang dùng không?
+      |    - Lấy thông tin chi tiết từ Product Catalog (Tên, Giá, Mô tả).
+      |    - Format JSON Response.
+      |
+      v
+[Client: App/Chatbot] <--- (6) JSON Response
+
+
++ VÍ DỤ SCENARIO THỰC TẾ
+Tình huống: Khách hàng A thường dùng gói 120k. Hôm nay là ngày 25, gói đã hết data.
+7:00 AM: Khách vào App. Số dư = 2k.
+Redis: Avg_L3M = 60GB (Nhu cầu cao).
+Real-time: Balance = 2k, Data = 0.
+Pre check -> Chatbot: Không hiện Upsell, hoặc hiện nút mời "Nạp tiền".
+7:05 AM: Khách nạp 150k.
+7:06 AM: Khách mở lại Chatbot.
+Redis: Vẫn như cũ.
+Real-time: Balance = 152k, Data = 0.
+Feature Merging: Hệ thống thấy Balance tăng đột biến + Data = 0.
+AI Model: Dự đoán Upsell CỰC CAO. Gợi ý gói V150 (vừa đủ tiền).
+Chatbot: "Bạn vừa nạp tiền! Đăng ký ngay V150 để có 4GB/ngày nhé?"
