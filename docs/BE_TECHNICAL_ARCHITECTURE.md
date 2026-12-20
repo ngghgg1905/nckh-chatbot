@@ -59,7 +59,7 @@ Chia dữ liệu phân tầng (`stratify=y`): **70% Train / 15% Validation / 15%
 
 ## 3. Luồng hoạt động chi tiết (Pipeline Orchestration)
 
-Luồng xử lý trong [app/pipeline.py](file:///e:/nckh-chatbot/app/pipeline.py) được thiết kế theo chuẩn kiến trúc viễn thông trong [Pipeline.txt](file:///e:/nckh-chatbot/Pipeline.txt):
+Luồng xử lý cho thuê bao đã có hồ sơ trong [app/pipeline.py](../app/pipeline.py) được thiết kế theo [Pipeline.txt](../Pipeline.txt):
 
 1. **Tiếp nhận Request (`POST /api/v1/recommend`)**: Nhận `msisdn` (hoặc `phone_number`/`customer_id`) và `context` (VD: `"Open_Chat"`).
 2. **Tầng kiểm tra nhanh — Fast Check Layer**:
@@ -76,11 +76,25 @@ Luồng xử lý trong [app/pipeline.py](file:///e:/nckh-chatbot/app/pipeline.py
 5. **Lọc nghiệp vụ, Ánh xạ gói & Giải thích (Business Rules & Enrichment)**:
    - Lọc qua 6 luật nghiệp vụ (Rule 0 – Rule 5), tự động ánh xạ gói cũ ngừng bán sang gói mới gần giống nhất, sinh danh sách lý do (`reasons`) và câu trả lời hoàn chỉnh cho Chatbot (`chatbot_message`).
 
+### 3.1. Fallback khi thuê bao chưa có hồ sơ
+
+`POST /api/v1/recommend` vẫn phục vụ được số điện thoại hoặc mã khách hàng không tìm thấy trong SQLite:
+
+1. Request phải có ít nhất một định danh (`phone_number`, `msisdn` hoặc `customer_id`); thiếu tất cả trả `HTTP 400`.
+2. Nếu tra cứu không có hồ sơ, endpoint gọi `predict_upsell_async({"current_package": None})` và trả `HTTP 200`, không trả `404`.
+3. `model_service.py` nhận ra chưa có gói hiện tại và chuyển thẳng sang `_generic_fallback`; nhánh này **không chạy dự đoán XGBoost**, không cá nhân hóa và không tạo/cập nhật hồ sơ khách hàng.
+4. Fallback lấy gói đang hoạt động trong danh sách phổ thông (`GENERIC_PACKAGE_CODES`), lọc gói chu kỳ 30 ngày và các gói bị loại trừ; sau đó sắp xếp theo giá tăng dần và trả tối đa 3 gói. Gói 5G chỉ được đưa vào nếu feature thiết bị xác nhận hỗ trợ 5G. Khi không có hồ sơ, mặc định không xác nhận hỗ trợ 5G.
+5. Với catalog hiện tại, kết quả thường là `50K` làm `recommended_package`, kèm `60K` và `75K` trong `alternative_packages`. Các gói này là dữ liệu tham khảo; giá trị thay đổi theo catalog hoạt động.
+
+Response có `customer: null`, `fallback_used: true`, `is_personalized: false`, `action_type: "NONE"`, `can_upsell: false` và `requires_confirmation_before_register: true`. FE có thể hiển thị các gói tham khảo nhưng không được xem đây là upsell đã xác minh hoặc tự động đăng ký gói. `pipeline_branch` hiện giữ nhãn tương thích `BRANCH_B_AI_UPSELL`; nhãn này không có nghĩa là XGBoost đã được chạy trong fallback.
+
+Contract được định nghĩa tại [app/schemas.py](../app/schemas.py); endpoint ở [app/main.py](../app/main.py); chọn gói mặc định ở [app/model_service.py](../app/model_service.py). Test API bao phủ trường hợp số điện thoại chưa có hồ sơ trong [tests/test_api.py](../tests/test_api.py).
+
 ---
 
 ## 4. Hệ thống Business Rules & Ánh xạ gói gần giống nhất
 
-Được cài đặt tại [app/business_rules.py](file:///e:/nckh-chatbot/app/business_rules.py):
+Được cài đặt tại [app/business_rules.py](../app/business_rules.py):
 
 ### 4.1. Các luật lọc & tối ưu (Rule 0 – Rule 5)
 - **Rule 0 (Active Catalog)**: Loại bỏ các gói có `is_active = False` hoặc nằm trong danh sách `deprecated_packages` (gói cũ đã ngừng kinh doanh).
@@ -98,7 +112,7 @@ $$\text{distance}(p, p^*) = 0.50 \cdot \frac{|p.\text{price} - p^*.\text{price}|
 Gói có `similarity_score` cao nhất sẽ được chọn làm gói thay thế, giữ nguyên `probability` gốc từ mô hình (`0.0` đối với `DATA30`, không sao chép xác suất gói cũ), đồng thời trả về `matched_from_legacy` và `mapping_note` giải thích minh bạch.
 
 ### 4.3. Rule-based Reason Engine (Luật sinh lý do chọn gói)
-Hàm `generate_reasons` trong [app/business_rules.py](file:///e:/nckh-chatbot/app/business_rules.py) đánh giá các luật giải thích có cấu trúc (`ReasonDetail`: `rule_id`, `category`, `title`, `detail`, `priority`) và sắp xếp theo `priority` giảm dần:
+Hàm `generate_reasons` trong [app/business_rules.py](../app/business_rules.py) đánh giá các luật giải thích có cấu trúc (`ReasonDetail`: `rule_id`, `category`, `title`, `detail`, `priority`) và sắp xếp theo `priority` giảm dần:
 - **Nhóm `DATA_USAGE`**: `R_QUOTA_EXHAUSTED` (hết data, `96`), `R_HIGH_DATA_PRESSURE` (`92`), `R_MODERATE_DATA_PRESSURE` (`84`), `R_EXPIRING_SOON` (sắp hết hạn $\le 3$ ngày, `82`), `R_PEAK_DAY_USAGE` (`80`).
 - **Nhóm `FINANCIAL`**: `R_RECENT_TOPUP` (vừa nạp tiền trong 30 phút, `98`), `R_SUFFICIENT_BALANCE` (đủ số dư nâng cấp ngay, `88`), `R_TOPUP_CAPACITY` (`75`), `R_PRICE_SENSITIVE_FIT` (mức tăng giá phù hợp người nhạy cảm giá, `72`), và `R_LOW_BALANCE` / `R_TOPUP_REQUIRED` (khi rơi vào Nhánh A).
 - **Nhóm `DEVICE_TECH` & `PACKAGE_FIT`**: `R_5G_DEVICE_FIT` (`85`), `R_VALUE_UPGRADE` (so sánh đơn giá VNĐ/GB giảm hơn so với gói cũ, `78`), `R_LEGACY_MAPPING` (`70`), `R_AI_CONFIDENCE` (`65`).
@@ -111,8 +125,10 @@ Hàm `generate_reasons` trong [app/business_rules.py](file:///e:/nckh-chatbot/ap
 ## 5. Cấu trúc mã nguồn & Kiểm thử
 
 ```text
-e:\nckh-chatbot\
-├── telecom_data_top10.csv          # Tập dữ liệu 66,123 dòng (10 features + 1 target)
+nckh-chatbot\
+├── data\
+│   ├── telecom_upsell_synthetic_100k.csv # Dữ liệu train (10 features + 1 target)
+│   └── seed_customers.json         # Hồ sơ seed cho môi trường demo
 ├── train_model.py                  # Script huấn luyện & đánh giá XGBoost
 ├── requirements.txt                # Danh sách thư viện Python
 ├── artifacts/
@@ -125,6 +141,7 @@ e:\nckh-chatbot\
 │   ├── model_service.py            # Nạp model & chạy suy luận XGBoost
 │   ├── business_rules.py           # Rule 0–5, Closest Package Matching & Reason Generator
 │   ├── customer_store.py           # Thao tác SQLite (tra cứu, topup, register)
+│   ├── package_store.py            # Đọc danh mục gói và thao tác catalog SQLite
 │   ├── config.py                   # Danh mục gói cước (PACKAGE_CATALOG) & đường dẫn
 │   └── schemas.py                  # Pydantic Request/Response models
 ├── docs/
