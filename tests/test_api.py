@@ -416,6 +416,8 @@ def run_api_and_scenario_tests():
     assert len(pred_generic["alternative_packages"]) == 2
     assert pred_generic["can_upsell"] is False
     assert pred_generic["requires_confirmation_before_register"] is True
+    assert "50K" in pred_generic["chatbot_message"]
+    assert pred_generic["recommended_package"]["package_name"] in pred_generic["chatbot_message"]
     assert all(not package["requires_5g"] for package in [
         pred_generic["recommended_package"],
         *pred_generic["alternative_packages"],

@@ -203,11 +203,18 @@ class UpsellModelService:
             }
             for package in packages[:3]
         ]
+        package_summary = ", ".join(
+            f"{package['package_name']} ({package['package_code']}, "
+            f"{package['data_gb']:g}GB, {package['price_vnd']:,.0f}đ)"
+            for package in candidates
+        )
         reason = (
             "Chưa xác định được gói hiện tại nên chưa thể xác nhận đây là gói nâng cấp. "
             "Đang hiển thị tối đa 3 gói data tháng phổ thông; cần xác nhận gói hiện tại "
             "và thông tin thiết bị trước khi đăng ký."
         )
+        if package_summary:
+            reason += f" Gợi ý mặc định tham khảo: {package_summary}."
         if not candidates:
             reason += " Hiện không có gói data tháng đang hoạt động phù hợp để hiển thị."
 
