@@ -18,19 +18,26 @@ Tài liệu mô tả chi tiết công nghệ, kiến trúc, thuật toán XGBoos
 
 ## 2. Dữ liệu & Huấn luyện Mô hình AI (`train_model.py`)
 
-### 2.1. Đặc trưng đầu vào (10 Features từ `telecom_data_top10.csv`)
-Tập dữ liệu gồm **66,123 bản ghi** (không có giá trị thiếu), nhãn mục tiêu là `upsell_package` (`DATA10`, `DATA20`, `DATA50`, `DATA100`):
+### 2.1. Đặc trưng đầu vào (10 Features)
+Model hiện được huấn luyện từ `data/telecom_upsell_synthetic_100k.csv` với
+10 feature và nhãn `upsell_package` thuộc 7 lớp: `60K`, `75K`, `95K`, `120K`,
+`150K`, `5G200`, `5G300`.
 
-1. `current_package`: Gói cước hiện tại (`DATA5`, `DATA10`, `DATA20`, `DATA50`) — được mã hóa thứ tự (`PACKAGE_ORDER`).
+1. `current_package_encoded`: Mã hóa thứ tự của gói cước hiện tại.
 2. `data_pressure`: Hệ số áp lực sử dụng data so với định mức gói hiện tại.
 3. `device_5g_support`: Thiết bị có hỗ trợ 5G hay không (`0` hoặc `1`).
 4. `max_data_day`: Lưu lượng sử dụng cao nhất trong một ngày (MB).
 5. `price_sensitivity`: Chỉ số nhạy cảm về giá của khách hàng.
-6. `topup_avg_amount`: Mức nạp tiền trung bình (VNĐ).
+6. `topup_avg_amount`: Mức nạp tiền trung bình.
 7. `promo_sms_open_rate`: Tỷ lệ mở tin nhắn khuyến mãi (`0.0` – `1.0`).
 8. `balance_to_price`: Tỷ lệ số dư tài khoản / giá gói hiện tại.
-9. `remaining_balance`: Số dư tài khoản hiện tại (VNĐ).
+9. `remaining_balance`: Số dư tài khoản hiện tại.
 10. `age`: Độ tuổi khách hàng.
+
+`current_package_encoded` là feature của model; tên `current_package` được dùng
+cho giá trị gói đầu vào trước bước mã hóa. `current_price` không phải feature
+đầu vào thứ 11 mà là biến trung gian được dùng để tính `balance_to_price` và
+so sánh giá trong luật lọc gói.
 
 ### 2.2. Tối ưu tốc độ huấn luyện cho dữ liệu lớn
 Để xử lý khi dữ liệu tăng lên hàng trăm nghìn hoặc hàng triệu dòng mà không tốn nhiều thời gian:

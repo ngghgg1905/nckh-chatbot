@@ -265,6 +265,7 @@ def generate_reasons(
     features: dict[str, Any],
     recommended: dict[str, Any] | None,
     mapping_note: Optional[str] = None,
+    current_package_info: Optional[dict[str, Any]] = None,
 ) -> tuple[list[str], list[dict[str, Any]], str]:
     """Rule-based Reason Engine: evaluate structured rules to explain WHY a package
     was chosen, sorted by priority, and build a persuasive Chatbot message.
@@ -300,7 +301,12 @@ def generate_reasons(
         )
 
     current_pkg_code = features["current_package"]
-    current_pkg = PACKAGE_CATALOG[current_pkg_code]
+    current_pkg = (
+        current_package_info
+        if current_package_info is not None
+        else PACKAGE_CATALOG[current_pkg_code]
+    )
+    missing_features = set(features.get("missing_features", []))
     data_pressure = float(features["data_pressure"])
     max_data_day = float(features["max_data_day"])
     remaining_balance = float(features["remaining_balance"])
@@ -327,7 +333,7 @@ def generate_reasons(
             priority=98,
         )
 
-    if remaining_data_mb == 0:
+    if remaining_data_mb == 0 and "remaining_data_mb" not in missing_features:
         add_rule(
             "R_QUOTA_EXHAUSTED",
             "DATA_USAGE",
@@ -336,7 +342,11 @@ def generate_reasons(
             priority=96,
         )
 
-    if expiry_days is not None and int(expiry_days) <= 3:
+    if (
+        expiry_days is not None
+        and "expiry_days" not in missing_features
+        and int(expiry_days) <= 3
+    ):
         add_rule(
             "R_EXPIRING_SOON",
             "DATA_USAGE",
@@ -346,7 +356,7 @@ def generate_reasons(
         )
 
     # 2. Data usage pressure & peak consumption rules
-    if data_pressure >= 2.0:
+    if "data_pressure" not in missing_features and data_pressure >= 2.0:
         add_rule(
             "R_HIGH_DATA_PRESSURE",
             "DATA_USAGE",
@@ -354,7 +364,7 @@ def generate_reasons(
             f"Áp lực sử dụng data cao (gấp {data_pressure:.1f} lần định mức gói hiện tại).",
             priority=92,
         )
-    elif data_pressure >= 1.0:
+    elif "data_pressure" not in missing_features and data_pressure >= 1.0:
         add_rule(
             "R_MODERATE_DATA_PRESSURE",
             "DATA_USAGE",
@@ -363,7 +373,7 @@ def generate_reasons(
             priority=84,
         )
 
-    if max_data_day >= 2000:
+    if "max_data_day" not in missing_features and max_data_day >= 2000:
         add_rule(
             "R_PEAK_DAY_USAGE",
             "DATA_USAGE",
@@ -373,7 +383,10 @@ def generate_reasons(
         )
 
     # 3. Financial & Affordability rules
-    if remaining_balance >= rec_price:
+    if (
+        "remaining_balance" not in missing_features
+        and remaining_balance >= rec_price
+    ):
         add_rule(
             "R_SUFFICIENT_BALANCE",
             "FINANCIAL",
@@ -381,7 +394,10 @@ def generate_reasons(
             f"Số dư tài khoản hiện tại ({remaining_balance:,.0f}đ) đủ để nâng cấp ngay.",
             priority=88,
         )
-    elif topup_avg >= rec_price * 0.7:
+    elif (
+        "topup_avg_amount" not in missing_features
+        and topup_avg >= rec_price * 0.7
+    ):
         add_rule(
             "R_TOPUP_CAPACITY",
             "FINANCIAL",
@@ -390,7 +406,11 @@ def generate_reasons(
             priority=75,
         )
 
-    if price_sensitivity >= 1.0 and (rec_price - cur_price) <= 100_000:
+    if (
+        "price_sensitivity" not in missing_features
+        and price_sensitivity >= 1.0
+        and (rec_price - cur_price) <= 100_000
+    ):
         add_rule(
             "R_PRICE_SENSITIVE_FIT",
             "FINANCIAL",
@@ -425,7 +445,7 @@ def generate_reasons(
         )
 
     # 5. Behavior & Legacy Mapping rules
-    if promo_rate >= 0.4:
+    if "promo_sms_open_rate" not in missing_features and promo_rate >= 0.4:
         add_rule(
             "R_PROMO_ENGAGEMENT",
             "BEHAVIOR",

@@ -1,6 +1,6 @@
 """API Key authentication and in-memory sliding-window rate limiting."""
 
-from collections import defaultdict, deque
+from collections import deque
 import hmac
 import threading
 import time
@@ -42,16 +42,32 @@ class InMemoryRateLimiter:
     def __init__(self, limit: int, window_seconds: float) -> None:
         self.limit = limit
         self.window_seconds = window_seconds
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
+        self._cleanup_interval = min(max(window_seconds, 1.0), 60.0)
+        self._next_cleanup_at = 0.0
 
     def check(self, key: str) -> tuple[bool, int]:
         now = time.monotonic()
         cutoff = now - self.window_seconds
         with self._lock:
-            bucket = self._hits[key]
-            while bucket and bucket[0] <= cutoff:
-                bucket.popleft()
+            if now >= self._next_cleanup_at:
+                for stale_key, stale_bucket in list(self._hits.items()):
+                    while stale_bucket and stale_bucket[0] <= cutoff:
+                        stale_bucket.popleft()
+                    if not stale_bucket:
+                        del self._hits[stale_key]
+                self._next_cleanup_at = now + self._cleanup_interval
+
+            bucket = self._hits.get(key)
+            if bucket is None:
+                bucket = deque()
+            else:
+                while bucket and bucket[0] <= cutoff:
+                    bucket.popleft()
+                if not bucket:
+                    bucket = deque()
+            self._hits[key] = bucket
             if len(bucket) >= self.limit:
                 retry_after = max(1, int(self.window_seconds - (now - bucket[0])) + 1)
                 return False, retry_after
@@ -61,6 +77,7 @@ class InMemoryRateLimiter:
     def reset(self) -> None:
         with self._lock:
             self._hits.clear()
+            self._next_cleanup_at = 0.0
 
 
 _inf_limit, _inf_window = parse_rate_limit(RATE_LIMIT, default_limit=60, default_window=60.0)

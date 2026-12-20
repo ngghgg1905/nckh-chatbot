@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any, Iterator, Optional
+from typing import Any, Generator, Optional
 
 from app.config import (
     DATA_PATH,
@@ -14,6 +14,8 @@ from app.config import (
     SQLITE_TIMEOUT_SECONDS,
     resolve_db_path,
 )
+from app.package_store import get_package, init_package_db
+from app.time_utils import registered_within_24h
 
 SAMPLE_FIRST_NAMES = [
     "Nguyễn", "Trần", "Lê", "Phạm", "Hoàng",
@@ -69,7 +71,8 @@ def _managed_connection(
     db_path: Optional[Path] = None,
     *,
     autocommit_mode: bool = False,
-) -> Iterator[sqlite3.Connection]:
+    initialize_wal: bool = False,
+) -> Generator[sqlite3.Connection, None, None]:
     """Open a configured SQLite connection and always close it on exit."""
     target_path = get_db_path(db_path)
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -83,7 +86,8 @@ def _managed_connection(
     try:
         busy_ms = int(SQLITE_TIMEOUT_SECONDS * 1000)
         conn.execute(f"PRAGMA busy_timeout = {busy_ms}")
-        conn.execute("PRAGMA journal_mode = WAL")
+        if initialize_wal:
+            conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA synchronous = NORMAL")
         yield conn
     finally:
@@ -108,7 +112,7 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
 
 
 def _load_seed_rows_from_json(seed_path: Path) -> list[tuple[Any, ...]]:
-    """Load 100 clean demo customers from lightweight JSON without loading the 66k CSV."""
+    """Load demo customers from JSON without reading the full training dataset."""
     records = json.loads(seed_path.read_text(encoding="utf-8"))
     now_utc = datetime.now(timezone.utc)
     rows: list[tuple[Any, ...]] = []
@@ -144,7 +148,7 @@ def _load_seed_rows_from_json(seed_path: Path) -> list[tuple[Any, ...]]:
 
 
 def _load_seed_rows_from_csv(seed_count: int = 100) -> list[tuple[Any, ...]]:
-    """Fallback seed loader from telecom_data_top10.csv if seed_customers.json is absent."""
+    """Fallback seed loader from the synthetic training dataset."""
     import pandas as pd
 
     df = pd.read_csv(DATA_PATH)
@@ -204,7 +208,12 @@ def init_customer_db(seed_count: int = 100, db_path: Optional[Path] = None) -> i
     Never overwrites an existing populated database and prevents duplicate seeding.
     Returns the total number of customer records in the database after initialization.
     """
-    with _managed_connection(db_path=db_path, autocommit_mode=True) as conn:
+    init_package_db(db_path)
+    with _managed_connection(
+        db_path=db_path,
+        autocommit_mode=True,
+        initialize_wal=True,
+    ) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute(CREATE_CUSTOMERS_TABLE_SQL)
@@ -227,12 +236,17 @@ def reset_customer_db(db_path: Optional[Path] = None) -> int:
 
     Intended ONLY for explicit manual CLI scripts (scripts/reset_demo_db.py).
     """
+    init_package_db(db_path)
     rows_to_insert = _get_seed_rows()
     if not rows_to_insert:
         raise FileNotFoundError(
             f"Seed data not found at {SEED_DATA_PATH} or {DATA_PATH}."
         )
-    with _managed_connection(db_path=db_path, autocommit_mode=True) as conn:
+    with _managed_connection(
+        db_path=db_path,
+        autocommit_mode=True,
+        initialize_wal=True,
+    ) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute(CREATE_CUSTOMERS_TABLE_SQL)
@@ -325,7 +339,12 @@ def topup_customer(
                 raise ValueError("Không tìm thấy khách hàng.")
 
             customer = _row_to_dict(row)
-            pkg_price = PACKAGE_CATALOG[customer["current_package"]]["price_vnd"]
+            real_package = get_package(customer["current_package"], conn=conn)
+            pkg_price = (
+                int(real_package["price_kip"])
+                if real_package
+                else PACKAGE_CATALOG[customer["current_package"]]["price_vnd"]
+            )
             prev_balance = float(customer["remaining_balance"])
             new_balance = float(prev_balance + amount_vnd)
             new_balance_to_price = new_balance / pkg_price
@@ -355,19 +374,6 @@ def topup_customer(
     }
 
 
-def _registered_within_24h(last_registered_at: Optional[str]) -> bool:
-    if not last_registered_at:
-        return False
-    try:
-        dt = datetime.fromisoformat(last_registered_at)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        hours = (datetime.now(timezone.utc) - dt).total_seconds() / 3600.0
-        return 0.0 <= hours < 24.0
-    except ValueError:
-        return False
-
-
 def register_package(
     target_package: str,
     phone_number: Optional[str] = None,
@@ -375,16 +381,26 @@ def register_package(
     db_path: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Register an upsell package inside an atomic SQLite transaction."""
-    if target_package not in PACKAGE_CATALOG:
-        raise ValueError(f"Gói cước '{target_package}' không tồn tại.")
-
-    pkg = PACKAGE_CATALOG[target_package]
-    if not pkg.get("is_active", True):
-        raise ValueError(f"Gói cước '{target_package}' đã ngừng kinh doanh.")
-
     with _managed_connection(db_path=db_path, autocommit_mode=True) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            real_target = get_package(target_package, db_path=db_path, conn=conn)
+            if real_target:
+                pkg = {
+                    "name": real_target["name"],
+                    "price_vnd": int(real_target["price_kip"]),
+                    "data_gb": float(real_target["data_gb"]),
+                    "requires_5g": bool(real_target["requires_5g"]),
+                    "is_active": bool(real_target["is_active"]),
+                }
+            elif target_package in PACKAGE_CATALOG:
+                pkg = PACKAGE_CATALOG[target_package]
+            else:
+                raise ValueError(f"Gói cước '{target_package}' không tồn tại.")
+
+            if not pkg.get("is_active", True):
+                raise ValueError(f"Gói cước '{target_package}' đã ngừng kinh doanh.")
+
             row = _fetch_customer_row(
                 conn, phone_number=phone_number, customer_id=customer_id
             )
@@ -393,7 +409,14 @@ def register_package(
 
             customer = _row_to_dict(row)
             prev_pkg = customer["current_package"]
-            prev_info = PACKAGE_CATALOG[prev_pkg]
+            real_prev = get_package(prev_pkg, db_path=db_path, conn=conn)
+            if real_prev:
+                prev_info = {
+                    "price_vnd": int(real_prev["price_kip"]),
+                    "data_gb": float(real_prev["data_gb"]),
+                }
+            else:
+                prev_info = PACKAGE_CATALOG[prev_pkg]
             prev_price = prev_info["price_vnd"]
             prev_data_gb = prev_info["data_gb"]
 
@@ -401,7 +424,7 @@ def register_package(
                 raise ValueError(
                     "Khách hàng thuộc danh sách hạn chế (Blacklist), không thể đăng ký gói."
                 )
-            if _registered_within_24h(customer.get("last_registered_at")):
+            if registered_within_24h(customer.get("last_registered_at")):
                 raise ValueError(
                     "Khách hàng vừa đăng ký gói cước trong vòng 24 giờ qua, vui lòng thử lại sau."
                 )
