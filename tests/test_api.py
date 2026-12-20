@@ -303,8 +303,21 @@ def run_api_and_scenario_tests():
     assert st == 200 and rec_top["recommendation"]["pipeline_branch"] == "FAST_CHECK_STOP", rec_top
 
     st_400, _ = request_json("POST", "/api/v1/recommend", {})
-    st_404, _ = request_json("POST", "/api/v1/recommend", {"phone_number": "0999999999"})
-    assert st_400 == 400 and st_404 == 404
+    st_unknown, rec_unknown = request_json(
+        "POST",
+        "/api/v1/recommend",
+        {"phone_number": "0999999999"},
+    )
+    unknown_recommendation = rec_unknown["recommendation"]
+    assert st_400 == 400
+    assert st_unknown == 200 and rec_unknown["customer"] is None
+    assert unknown_recommendation["fallback_used"] is True
+    assert unknown_recommendation["is_personalized"] is False
+    assert unknown_recommendation["action_type"] == "NONE"
+    assert unknown_recommendation["can_upsell"] is False
+    assert unknown_recommendation["recommended_package"]["package_code"] == "50K"
+    assert len(unknown_recommendation["alternative_packages"]) == 2
+    assert unknown_recommendation["requires_confirmation_before_register"] is True
 
     # 4. Branch A (KH0054) -> Topup -> Branch B -> Register -> 24h Cooldown
     lb_phone = "0901000054"
