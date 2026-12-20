@@ -136,7 +136,7 @@ class CustomerProfile(BaseModel):
 
 class CustomerRecommendResponse(BaseModel):
     context: str = "Open_Chat"
-    customer: CustomerProfile
+    customer: Optional[CustomerProfile] = None
     recommendation: UpsellRecommendationResponse
 
 

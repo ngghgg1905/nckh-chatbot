@@ -274,10 +274,15 @@ async def recommend_by_customer(payload: PhoneRecommendRequest):
         phone_number=phone,
         customer_id=payload.customer_id,
     )
-    if not customer:
-        raise HTTPException(status_code=404, detail="Không tìm thấy khách hàng.")
-
     svc = _get_service()
+    if not customer:
+        recommendation = await svc.predict_upsell_async({"current_package": None})
+        return {
+            "context": payload.context,
+            "customer": None,
+            "recommendation": recommendation,
+        }
+
     recommendation = await run_recommendation_pipeline(
         customer=customer,
         model_service=svc,
