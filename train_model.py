@@ -19,7 +19,7 @@ from sklearn.preprocessing import LabelEncoder
 from xgboost import XGBClassifier
 
 BASE_DIR = Path(__file__).resolve().parent
-DATA_PATH = BASE_DIR / "telecom_data_top10.csv"
+DATA_PATH = BASE_DIR / "data" / "telecom_upsell_synthetic_100k.csv"
 ARTIFACTS_DIR = BASE_DIR / "artifacts"
 
 PACKAGE_ORDER = {
@@ -72,10 +72,14 @@ def load_and_prepare_data(csv_path: Path, sample_rows: int | None = None):
     return df, X, y, label_encoder
 
 
-def train_and_evaluate(sample_rows: int | None = None, incremental: bool = False):
+def train_and_evaluate(
+    sample_rows: int | None = None,
+    incremental: bool = False,
+    data_path: Path = DATA_PATH,
+):
     t0 = time.perf_counter()
     ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
-    df, X, y, label_encoder = load_and_prepare_data(DATA_PATH, sample_rows=sample_rows)
+    df, X, y, label_encoder = load_and_prepare_data(data_path, sample_rows=sample_rows)
 
     # 70% train, 15% validation, 15% test (stratified)
     X_train, X_temp, y_train, y_temp = train_test_split(
@@ -89,6 +93,14 @@ def train_and_evaluate(sample_rows: int | None = None, incremental: bool = False
     base_booster = None
     if incremental and model_path.exists():
         old_bundle = joblib.load(model_path)
+        old_classes = list(old_bundle["label_encoder"].classes_)
+        new_classes = list(label_encoder.classes_)
+        if old_classes != new_classes:
+            raise ValueError(
+                "Incremental training requires the same target classes as the "
+                f"existing model. Existing={old_classes}; new={new_classes}. "
+                "Run a full training instead."
+            )
         base_booster = old_bundle["model"].get_booster()
         print("Incremental warm-start enabled from existing model.")
 
@@ -201,5 +213,15 @@ if __name__ == "__main__":
         action="store_true",
         help="Continue training from existing model (warm-start) on new data",
     )
+    parser.add_argument(
+        "--data-path",
+        type=Path,
+        default=DATA_PATH,
+        help="Path to a CSV dataset with the required features and upsell_package label",
+    )
     args = parser.parse_args()
-    train_and_evaluate(sample_rows=args.sample_rows, incremental=args.incremental)
+    train_and_evaluate(
+        sample_rows=args.sample_rows,
+        incremental=args.incremental,
+        data_path=args.data_path,
+    )

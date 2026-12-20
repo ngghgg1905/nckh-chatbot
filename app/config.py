@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_PATH = BASE_DIR / "telecom_data_top10.csv"
+DATA_PATH = BASE_DIR / "data" / "telecom_upsell_synthetic_100k.csv"
 SEED_DATA_PATH = BASE_DIR / "data" / "seed_customers.json"
 ARTIFACTS_DIR = BASE_DIR / "artifacts"
 MODEL_PATH = ARTIFACTS_DIR / "xgb_upsell_model.joblib"
@@ -56,7 +56,7 @@ TRANSACTION_RATE_LIMIT = os.getenv("TRANSACTION_RATE_LIMIT", "20/minute").strip(
 MAX_CONCURRENT_INFERENCE = max(1, int(os.getenv("MAX_CONCURRENT_INFERENCE", "2")))
 XGBOOST_NTHREAD = max(1, int(os.getenv("XGBOOST_NTHREAD", "2")))
 
-# Package catalog aligned with telecom_data_top10.csv (price verified from balance_to_price)
+# Legacy tiers used to encode the current package for the trained model.
 PACKAGE_CATALOG = {
     "DATA5": {
         "code": "DATA5",

@@ -12,7 +12,6 @@ from fastapi.responses import JSONResponse
 from app.config import (
     APP_ENV,
     MAX_CONCURRENT_INFERENCE,
-    PACKAGE_CATALOG,
     XGBOOST_NTHREAD,
     get_allowed_origins,
 )
@@ -26,6 +25,7 @@ from app.customer_store import (
 )
 from app.logging_config import setup_logging
 from app.model_service import UpsellModelService
+from app.package_store import list_packages, set_package_status
 from app.pipeline import run_recommendation_pipeline
 from app.schemas import (
     CustomerFeaturesRequest,
@@ -37,6 +37,7 @@ from app.schemas import (
     TopupRequest,
     TopupResponse,
     UpsellRecommendationResponse,
+    PackageStatusRequest,
 )
 from app.security import limit_inference, limit_transaction, verify_api_key
 
@@ -49,6 +50,8 @@ async def lifespan(_app: FastAPI):
     global model_service
     logger.info("Starting Telecom Upsell AI API (env=%s)", APP_ENV)
     total_customers = await asyncio.to_thread(init_customer_db)
+    package_count = len(await asyncio.to_thread(list_packages))
+    logger.info("Package catalog initialized successfully (packages=%d)", package_count)
     logger.info("Database initialized successfully (customers=%d)", total_customers)
     model_service = await asyncio.to_thread(UpsellModelService)
     logger.info(
@@ -75,7 +78,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=get_allowed_origins(),
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
     allow_headers=["Content-Type", "X-API-Key", "X-Request-ID"],
 )
 
@@ -194,7 +197,19 @@ def get_model_info():
 
 @app.get("/api/v1/packages", tags=["Catalog"])
 def get_packages():
-    return {"packages": list(PACKAGE_CATALOG.values())}
+    return {"packages": list_packages()}
+
+
+@app.patch(
+    "/api/v1/packages/{code}/status",
+    tags=["Catalog"],
+    dependencies=[Depends(verify_api_key)],
+)
+def update_package_status(code: str, payload: PackageStatusRequest):
+    package = set_package_status(code=code, is_active=payload.is_active)
+    if not package:
+        raise HTTPException(status_code=404, detail="Không tìm thấy gói cước.")
+    return package
 
 
 @app.get(

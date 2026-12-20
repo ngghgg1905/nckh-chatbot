@@ -4,32 +4,32 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
-PackageCode = Literal["DATA5", "DATA10", "DATA20", "DATA30", "DATA50", "DATA100"]
+PackageCode = str
 
 
 class CustomerFeaturesRequest(BaseModel):
-    current_package: PackageCode = Field(..., example="DATA10")
-    data_pressure: float = Field(..., ge=0.0, example=2.54)
-    device_5g_support: int = Field(..., ge=0, le=1, example=1)
-    max_data_day: float = Field(..., ge=0.0, example=3812.7)
-    price_sensitivity: float = Field(..., ge=0.0, example=0.47)
-    topup_avg_amount: float = Field(..., ge=0.0, example=150000.0)
-    promo_sms_open_rate: float = Field(..., ge=0.0, le=1.0, example=0.55)
+    current_package: Optional[PackageCode] = Field(default=None, example="95K")
+    data_pressure: Optional[float] = Field(default=None, ge=0.0, example=2.54)
+    device_5g_support: Optional[int] = Field(default=None, ge=0, le=1, example=1)
+    max_data_day: Optional[float] = Field(default=None, ge=0.0, example=3812.7)
+    price_sensitivity: Optional[float] = Field(default=None, ge=0.0, example=0.47)
+    topup_avg_amount: Optional[float] = Field(default=None, ge=0.0, example=150000.0)
+    promo_sms_open_rate: Optional[float] = Field(default=None, ge=0.0, le=1.0, example=0.55)
     balance_to_price: Optional[float] = Field(
         default=None,
         ge=0.0,
         description="Nếu bỏ trống sẽ tự động tính = remaining_balance / giá gói hiện tại.",
         example=1.2,
     )
-    remaining_balance: float = Field(..., ge=0.0, example=120000.0)
-    age: int = Field(..., ge=10, le=120, example=28)
-    recently_cancelled_packages: list[PackageCode] = Field(
-        default_factory=list,
+    remaining_balance: Optional[float] = Field(default=None, ge=0.0, example=120000.0)
+    age: Optional[int] = Field(default=None, ge=10, le=120, example=28)
+    recently_cancelled_packages: Optional[list[PackageCode]] = Field(
+        default=None,
         description="Danh sách gói khách hàng vừa hủy tháng trước (Rule 3).",
         example=[],
     )
-    deprecated_packages: list[PackageCode] = Field(
-        default_factory=list,
+    deprecated_packages: Optional[list[PackageCode]] = Field(
+        default=None,
         description="Tùy chọn: đánh dấu các gói cũ đã ngừng kinh doanh để test ánh xạ gói gần nhất.",
         example=[],
     )
@@ -62,13 +62,17 @@ class PackageCandidate(BaseModel):
     package_code: str
     package_name: str
     price_vnd: int
-    data_gb: int
+    data_gb: float
     requires_5g: bool
     probability: float
     similarity_score: Optional[float] = None
     matched_from_legacy: Optional[str] = None
     affordable_now: bool = True
     description: str
+    is_active: Optional[bool] = None
+    cycle_days: Optional[int] = None
+    price_display: Optional[str] = None
+    product_line: Optional[str] = None
 
 
 class FilteredOutReason(BaseModel):
@@ -93,7 +97,7 @@ class UpsellRecommendationResponse(BaseModel):
         "BRANCH_B_AI_UPSELL",
     ] = "BRANCH_B_AI_UPSELL"
     fast_check_reason: Optional[str] = None
-    current_package: str
+    current_package: Optional[str] = None
     recommended_package: Optional[PackageCandidate] = None
     alternative_packages: list[PackageCandidate] = Field(default_factory=list)
     filtered_out: list[FilteredOutReason] = Field(default_factory=list)
@@ -102,27 +106,31 @@ class UpsellRecommendationResponse(BaseModel):
     mapping_note: Optional[str] = None
     chatbot_message: str
     can_upsell: bool
+    is_personalized: bool = True
+    fallback_used: bool = False
+    fallback_reason: Optional[str] = None
+    requires_confirmation_before_register: bool = False
 
 
 class CustomerProfile(BaseModel):
     customer_id: str
     phone_number: str
     full_name: str
-    current_package: str
-    data_pressure: float
-    device_5g_support: int
-    max_data_day: float
-    price_sensitivity: float
-    topup_avg_amount: float
-    promo_sms_open_rate: float
-    balance_to_price: float
-    remaining_balance: float
-    age: int
-    recently_cancelled_packages: list[str]
+    current_package: Optional[str] = None
+    data_pressure: Optional[float] = None
+    device_5g_support: Optional[int] = None
+    max_data_day: Optional[float] = None
+    price_sensitivity: Optional[float] = None
+    topup_avg_amount: Optional[float] = None
+    promo_sms_open_rate: Optional[float] = None
+    balance_to_price: Optional[float] = None
+    remaining_balance: Optional[float] = None
+    age: Optional[int] = None
+    recently_cancelled_packages: list[str] = Field(default_factory=list)
     is_blacklisted: bool = False
     last_registered_at: Optional[str] = None
-    remaining_data_mb: float = 0.0
-    expiry_days: int = 5
+    remaining_data_mb: Optional[float] = None
+    expiry_days: Optional[int] = None
     last_topup_at: Optional[str] = None
 
 
@@ -136,7 +144,7 @@ class RegisterPackageRequest(BaseModel):
     phone_number: Optional[str] = Field(default=None, example="0901000001")
     msisdn: Optional[str] = Field(default=None, example=None)
     customer_id: Optional[str] = Field(default=None, example=None)
-    target_package: PackageCode = Field(..., example="DATA20")
+    target_package: PackageCode = Field(..., example="120K")
 
 
 class RegisterPackageResponse(BaseModel):
@@ -165,3 +173,7 @@ class TopupResponse(BaseModel):
     previous_balance: float
     new_balance: float
     last_topup_at: str
+
+
+class PackageStatusRequest(BaseModel):
+    is_active: bool = Field(..., description="True để kích hoạt, False để ngừng sử dụng gói.")

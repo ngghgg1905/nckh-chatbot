@@ -16,10 +16,17 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BASE_DIR))
+
+from app.schemas import PackageCandidate
+from app.security import InMemoryRateLimiter
+from app import package_store
+
 RUNTIME_DB = BASE_DIR / "artifacts" / "customers.db"
 PORT = 8009
 BASE_URL = f"http://127.0.0.1:{PORT}"
@@ -137,6 +144,39 @@ def stop_server(proc: subprocess.Popen, lf) -> None:
 
 
 def run_api_and_scenario_tests():
+    with tempfile.TemporaryDirectory(prefix="nckh_catalog_test_") as tmpdir:
+        catalog_db = Path(tmpdir) / "catalog.db"
+        assert package_store.init_package_db(catalog_db) == 48
+        with patch(
+            "app.package_store.init_package_db",
+            side_effect=AssertionError("Catalog initialization repeated on read"),
+        ):
+            assert len(package_store.list_packages(db_path=catalog_db)) == 48
+            assert package_store.get_package("50K", db_path=catalog_db) is not None
+
+    candidate = PackageCandidate(
+        package_code="FRACTIONAL",
+        package_name="Fractional data package",
+        price_vnd=10_000,
+        data_gb=4.5,
+        requires_5g=False,
+        probability=0.5,
+        description="",
+        is_active=True,
+        cycle_days=30,
+        price_display="10.000đ",
+        product_line="DATA",
+    )
+    assert candidate.data_gb == 4.5
+    assert candidate.model_dump()["product_line"] == "DATA"
+
+    limiter = InMemoryRateLimiter(limit=2, window_seconds=1)
+    with patch("app.security.time.monotonic", side_effect=[100.0, 100.5, 102.0]):
+        assert limiter.check("old-client") == (True, 0)
+        assert limiter.check("old-client") == (True, 0)
+        assert limiter.check("new-client") == (True, 0)
+    assert "old-client" not in limiter._hits
+
     # 0. Root, Swagger UI, OpenAPI (public, no API key required)
     st, root, hdrs = request_raw("GET", "/", api_key=None)
     assert st == 200 and root["service"] == "Telecom Upsell AI API" and root["docs_url"] == "/docs", root
@@ -146,7 +186,7 @@ def run_api_and_scenario_tests():
     assert status == 200 and "Swagger UI" in str(docs_html), "Swagger UI failed"
 
     status, openapi = request_json("GET", "/openapi.json", api_key=None)
-    assert status == 200 and len(openapi.get("paths", {})) == 10, openapi
+    assert status == 200 and len(openapi.get("paths", {})) == 11, openapi
 
     # 1. Public system & catalog endpoints (no API key required)
     status, health = request_json("GET", "/api/v1/health", api_key=None)
@@ -156,9 +196,25 @@ def run_api_and_scenario_tests():
     assert status == 200 and model_info["metrics_test"]["accuracy"] > 0.80, model_info
 
     status, pkgs = request_json("GET", "/api/v1/packages", api_key=None)
-    assert status == 200 and len(pkgs["packages"]) == 6, pkgs
+    assert status == 200 and len(pkgs["packages"]) == 48, pkgs
     pkg_map = {p["code"]: p for p in pkgs["packages"]}
-    assert pkg_map["DATA100"]["price_vnd"] == 400_000, pkg_map["DATA100"]
+    assert "5G300" in pkg_map and pkg_map["5G300"]["is_active"] is True
+
+    status, disabled_package, _ = request_raw(
+        "PATCH",
+        "/api/v1/packages/50K/status",
+        {"is_active": False},
+    )
+    assert status == 200 and disabled_package["is_active"] is False
+    status, refreshed_packages = request_json("GET", "/api/v1/packages", api_key=None)
+    refreshed_map = {p["code"]: p for p in refreshed_packages["packages"]}
+    assert status == 200 and refreshed_map["50K"]["is_active"] is False
+    status, enabled_package, _ = request_raw(
+        "PATCH",
+        "/api/v1/packages/50K/status",
+        {"is_active": True},
+    )
+    assert status == 200 and enabled_package["is_active"] is True
 
     # 1b. Auth tests on protected endpoints (missing -> 401, wrong -> 403, valid -> 200)
     st_no_key, _ = request_json("GET", "/api/v1/customers", api_key=None)
@@ -177,6 +233,21 @@ def run_api_and_scenario_tests():
     h_bad_l = {k.lower(): v for k, v in h_bad.items()}
     assert st_bad_cors == 200 and "access-control-allow-origin" not in h_bad_l, h_bad_l
 
+    st_patch_cors, _, h_patch = request_raw(
+        "OPTIONS",
+        "/api/v1/packages/50K/status",
+        api_key=None,
+        extra_headers={
+            "Origin": ALLOWED_ORIGIN,
+            "Access-Control-Request-Method": "PATCH",
+            "Access-Control-Request-Headers": "content-type,x-api-key",
+        },
+    )
+    h_patch_l = {k.lower(): v for k, v in h_patch.items()}
+    assert st_patch_cors == 200 and "PATCH" in h_patch_l.get(
+        "access-control-allow-methods", ""
+    ), h_patch_l
+
     # 2. Customers list & detail (auto-seeded 100 clean records)
     status, customers = request_json("GET", "/api/v1/customers?limit=100")
     assert status == 200 and len(customers) == 100, f"Expected 100 customers, got {len(customers)}"
@@ -192,13 +263,23 @@ def run_api_and_scenario_tests():
     assert st == 200 and rec_5g["recommendation"]["pipeline_branch"] == "BRANCH_B_AI_UPSELL", rec_5g
     assert rec_5g["recommendation"]["can_upsell"] is True, rec_5g
 
+    st, rec_seed = request_json("POST", "/api/v1/recommend", {"customer_id": "KH0001", "context": "Open_Chat"})
+    assert st == 200 and rec_seed["customer"]["current_package"] == "95K", rec_seed
+    assert not any("DATA30" in reason for reason in rec_seed["recommendation"]["reasons"]), rec_seed
+    value_reason = next(
+        detail["detail"]
+        for detail in rec_seed["recommendation"]["reason_details"]
+        if detail["rule_id"] == "R_VALUE_UPGRADE"
+    )
+    assert "40GB lên" in value_reason, rec_seed
+
     st, rec_4g = request_json("POST", "/api/v1/recommend", {"customer_id": "KH0092", "context": "Open_Chat"})
     assert st == 200 and rec_4g["recommendation"]["pipeline_branch"] == "BRANCH_B_AI_UPSELL", rec_4g
     assert rec_4g["recommendation"]["recommended_package"]["requires_5g"] is False, rec_4g
 
     st, rec_50_5g = request_json("POST", "/api/v1/recommend", {"customer_id": "KH0093", "context": "Open_Chat"})
-    assert st == 200 and rec_50_5g["recommendation"]["recommended_package"]["package_code"] == "DATA100", rec_50_5g
-    assert rec_50_5g["recommendation"]["recommended_package"]["price_vnd"] == 400_000, rec_50_5g
+    assert st == 200 and rec_50_5g["recommendation"]["recommended_package"]["requires_5g"] is True, rec_50_5g
+    assert rec_50_5g["recommendation"]["recommended_package"]["package_code"] in {"5G200", "5G300"}, rec_50_5g
 
     st, rec_4g_max = request_json("POST", "/api/v1/recommend", {"customer_id": "KH0094", "context": "Open_Chat"})
     assert st == 200 and rec_4g_max["recommendation"]["pipeline_branch"] == "FAST_CHECK_STOP", rec_4g_max
@@ -209,8 +290,11 @@ def run_api_and_scenario_tests():
     assert "Blacklist" in (rec_bl["recommendation"]["fast_check_reason"] or ""), rec_bl
 
     st, rec_r3 = request_json("POST", "/api/v1/recommend", {"customer_id": "KH0097", "context": "Open_Chat"})
-    assert st == 200 and rec_r3["recommendation"]["recommended_package"]["package_code"] != "DATA20", rec_r3
-    assert any("Rule 3" in x["rule_violated"] for x in rec_r3["recommendation"]["filtered_out"]), rec_r3
+    assert st == 200 and rec_r3["recommendation"]["recommended_package"]["package_code"] != "150K", rec_r3
+    assert any(
+        x["package_code"] == "150K" and "Rule 3" in x["rule_violated"]
+        for x in rec_r3["recommendation"]["filtered_out"]
+    ), rec_r3
 
     st, rec_cd = request_json("POST", "/api/v1/recommend", {"customer_id": "KH0099", "context": "Open_Chat"})
     assert st == 200 and rec_cd["recommendation"]["pipeline_branch"] == "FAST_CHECK_STOP", rec_cd
@@ -227,8 +311,9 @@ def run_api_and_scenario_tests():
     st, rec_a = request_json("POST", "/api/v1/recommend", {"msisdn": lb_phone, "context": "Open_Chat"})
     assert st == 200 and rec_a["recommendation"]["pipeline_branch"] == "BRANCH_A_LOW_BALANCE", rec_a
     orig_pressure = rec_a["customer"]["data_pressure"]
+    original_package = rec_a["customer"]["current_package"]
 
-    st, topup_res = request_json("POST", "/api/v1/topup", {"msisdn": lb_phone, "amount_vnd": 150000})
+    st, topup_res = request_json("POST", "/api/v1/topup", {"msisdn": lb_phone, "amount_vnd": 500000})
     assert st == 200 and topup_res["success"] is True, topup_res
 
     st_t422, _ = request_json("POST", "/api/v1/topup", {"msisdn": lb_phone, "amount_vnd": -1000})
@@ -244,21 +329,25 @@ def run_api_and_scenario_tests():
     assert st == 200 and reg_ok["success"] is True and reg_ok["new_package"] == target_pkg, reg_ok
 
     st, kh54_after = request_json("GET", f"/api/v1/customers/{lb_phone}")
-    expected_pressure = round(orig_pressure * (5 / pkg_map[target_pkg]["data_gb"]), 4)
+    expected_pressure = round(
+        orig_pressure
+        * (pkg_map[original_package]["data_gb"] / pkg_map[target_pkg]["data_gb"]),
+        4,
+    )
     assert st == 200 and abs(kh54_after["data_pressure"] - expected_pressure) < 1e-4
 
     st, rec_stop = request_json("POST", "/api/v1/recommend", {"msisdn": lb_phone, "context": "Open_Chat"})
     assert st == 200 and rec_stop["recommendation"]["pipeline_branch"] == "FAST_CHECK_STOP", rec_stop
 
-    # 4b. Register DATA100 at 400,000 VND (KH0093)
-    st, reg_100 = request_json("POST", "/api/v1/register", {"customer_id": "KH0093", "target_package": "DATA100"})
-    assert st == 200 and reg_100["price_vnd"] == 400_000 and reg_100["remaining_balance"] == 50_000.0
+    # 4b. Register an active 5G package from the new catalog (KH0093)
+    st, reg_5g = request_json("POST", "/api/v1/register", {"customer_id": "KH0093", "target_package": "5G300"})
+    assert st == 200 and reg_5g["price_vnd"] == 300_000 and reg_5g["remaining_balance"] == 150_000.0
 
     # 4c. Register guardrails
     st_down, _ = request_json("POST", "/api/v1/register", {"msisdn": lb_phone, "target_package": "DATA5"})
-    st_4g5g, _ = request_json("POST", "/api/v1/register", {"customer_id": "KH0094", "target_package": "DATA100"})
-    st_low, _ = request_json("POST", "/api/v1/register", {"customer_id": "KH0052", "target_package": "DATA50"})
-    st_cancel, e_cancel = request_json("POST", "/api/v1/register", {"customer_id": "KH0097", "target_package": "DATA20"})
+    st_4g5g, _ = request_json("POST", "/api/v1/register", {"customer_id": "KH0094", "target_package": "5G300"})
+    st_low, _ = request_json("POST", "/api/v1/register", {"customer_id": "KH0052", "target_package": "60K"})
+    st_cancel, e_cancel = request_json("POST", "/api/v1/register", {"customer_id": "KH0097", "target_package": "150K"})
     st_bl, e_bl = request_json("POST", "/api/v1/register", {"customer_id": "KH0095", "target_package": "DATA20"})
     st_cd, e_cd = request_json("POST", "/api/v1/register", {"customer_id": "KH0099", "target_package": "DATA50"})
     assert st_down == 400 and st_4g5g == 400 and st_low == 400
@@ -268,10 +357,10 @@ def run_api_and_scenario_tests():
 
     # 4d. Concurrent /register on KH0024 (5 simultaneous -> 1 OK, 4 rejected)
     st_c24, kh24_before = request_json("GET", "/api/v1/customers/KH0024")
-    assert st_c24 == 200 and kh24_before["current_package"] == "DATA10"
+    assert st_c24 == 200 and kh24_before["current_package"] == "95K"
 
     def _attempt_register(_idx: int):
-        return request_json("POST", "/api/v1/register", {"customer_id": "KH0024", "target_package": "DATA20"})
+        return request_json("POST", "/api/v1/register", {"customer_id": "KH0024", "target_package": "150K"})
 
     with ThreadPoolExecutor(max_workers=5) as pool:
         concurrent_results = list(pool.map(_attempt_register, range(5)))
@@ -295,28 +384,77 @@ def run_api_and_scenario_tests():
     }
     st, pred_ok = request_json("POST", "/api/v1/predict", base_feat)
     assert st == 200 and pred_ok["can_upsell"] is True
+    predicted_package = pred_ok["recommended_package"]
+    assert isinstance(predicted_package["data_gb"], float)
+    assert all(
+        field in predicted_package
+        for field in ("is_active", "cycle_days", "price_display", "product_line")
+    )
+
+    st, pred_missing_features = request_json(
+        "POST",
+        "/api/v1/predict",
+        {"current_package": "95K"},
+    )
+    assert st == 200 and pred_missing_features["recommended_package"] is not None
+    assert pred_missing_features["fallback_used"] is True
+    assert pred_missing_features["requires_confirmation_before_register"] is True
+    assert not any(
+        detail["rule_id"] in {
+            "R_HIGH_DATA_PRESSURE",
+            "R_MODERATE_DATA_PRESSURE",
+            "R_PEAK_DAY_USAGE",
+            "R_SUFFICIENT_BALANCE",
+            "R_PROMO_ENGAGEMENT",
+        }
+        for detail in pred_missing_features["reason_details"]
+    )
+
+    st, pred_generic = request_json("POST", "/api/v1/predict", {})
+    assert st == 200 and pred_generic["current_package"] is None, pred_generic
+    assert pred_generic["recommended_package"]["package_code"] == "50K"
+    assert len(pred_generic["alternative_packages"]) == 2
+    assert pred_generic["can_upsell"] is False
+    assert pred_generic["requires_confirmation_before_register"] is True
+    assert all(not package["requires_5g"] for package in [
+        pred_generic["recommended_package"],
+        *pred_generic["alternative_packages"],
+    ])
 
     st, pred_r1 = request_json("POST", "/api/v1/predict", {**base_feat, "current_package": "DATA50", "device_5g_support": 0, "remaining_balance": 450000.0})
     assert st == 200 and pred_r1["can_upsell"] is False
 
-    st, pred_r3 = request_json("POST", "/api/v1/predict", {**base_feat, "recently_cancelled_packages": ["DATA20"]})
-    assert st == 200 and pred_r3["recommended_package"]["package_code"] != "DATA20"
+    st, pred_r3 = request_json("POST", "/api/v1/predict", {**base_feat, "recently_cancelled_packages": ["150K"]})
+    assert st == 200 and pred_r3["recommended_package"]["package_code"] != "150K"
+    assert any(
+        item["package_code"] == "150K" and "Rule 3" in item["rule_violated"]
+        for item in pred_r3["filtered_out"]
+    )
 
-    st, pred_r0 = request_json("POST", "/api/v1/predict", {**base_feat, "deprecated_packages": ["DATA20"]})
+    st, pred_r0 = request_json("POST", "/api/v1/predict", {**base_feat, "deprecated_packages": ["120K"]})
     rec_r0 = pred_r0["recommended_package"]
-    assert st == 200 and rec_r0["package_code"] == "DATA30" and rec_r0["matched_from_legacy"] == "DATA20"
-    assert rec_r0["probability"] == 0.0 and (rec_r0["similarity_score"] or 0.0) > 0.7
+    assert st == 200 and rec_r0["package_code"] != "120K"
+    assert any(
+        item["package_code"] == "120K" and "Rule 0" in item["rule_violated"]
+        for item in pred_r0["filtered_out"]
+    )
+    assert pkg_map[rec_r0["package_code"]]["is_active"] is True
 
     st, pred_r5_d10 = request_json("POST", "/api/v1/predict", {**base_feat, "price_sensitivity": 1.5, "data_pressure": 2.0})
     r5_d10_blocked = [x["package_code"] for x in pred_r5_d10["filtered_out"] if "Rule 5" in x["rule_violated"]]
-    assert st == 200 and "DATA100" in r5_d10_blocked and "DATA50" not in r5_d10_blocked
+    assert st == 200 and "5G200" in r5_d10_blocked and "120K" not in r5_d10_blocked
 
     st, pred_r5_d5 = request_json("POST", "/api/v1/predict", {**base_feat, "current_package": "DATA5", "price_sensitivity": 1.5, "data_pressure": 2.0})
     r5_d5_blocked = [x["package_code"] for x in pred_r5_d5["filtered_out"] if "Rule 5" in x["rule_violated"]]
-    assert st == 200 and "DATA50" in r5_d5_blocked and "DATA100" in r5_d5_blocked
+    assert st == 200 and "5G200" in r5_d5_blocked and "5G300" in r5_d5_blocked
 
-    st_422, _ = request_json("POST", "/api/v1/predict", {**base_feat, "current_package": "INVALID"})
-    assert st_422 == 422
+    st_unknown, pred_unknown = request_json(
+        "POST",
+        "/api/v1/predict",
+        {**base_feat, "current_package": "INVALID"},
+    )
+    assert st_unknown == 200 and pred_unknown["current_package"] is None
+    assert pred_unknown["requires_confirmation_before_register"] is True
 
 
 def main():
