@@ -31,6 +31,13 @@ Khi người dùng mở khung chat hoặc bắt đầu phiên tư vấn, FE ch�
 | `"UPSELL"` | `"BRANCH_B_AI_UPSELL"` | Đủ điều kiện & có gói nâng cấp phù hợp | Hiển thị bong bóng chat `chatbot_message`, danh sách `reasons`, thẻ gói `recommended_package` và nút **"Đăng ký ngay"** (gọi `/register`). |
 | `"TOPUP_OR_ADVANCE"` | `"BRANCH_A_LOW_BALANCE"` | Số dư không đủ mức tối thiểu để nâng cấp | Hiển thị `chatbot_message` mời nạp thẻ/ứng tiền và nút **"Nạp tiền"** (có thể test bằng `/topup`). |
 | `"NONE"` | `"FAST_CHECK_STOP"` | Khách vừa đăng ký trong 24h hoặc nằm trong Blacklist | **Không hiển thị** popup/thẻ gợi ý Upsell để tránh làm phiền người dùng. |
+| `"NONE"` | `"BRANCH_B_AI_UPSELL"` + `fallback_used: true` | Chưa xác định gói hiện tại; backend trả danh sách gói phổ thông tham khảo | Nếu `recommended_package` khác `null`, hiển thị thẻ tham khảo và `chatbot_message`; không hiển thị nút đăng ký cho đến khi xác nhận gói hiện tại và thiết bị. |
+
+Khi `fallback_used: true`, FE không nên chỉ dựa vào `action_type` để quyết định
+có hiển thị gói hay không. Hồ sơ thiếu feature có thể dùng giá trị trung tính;
+nếu `recommended_package` tồn tại thì hiển thị như gợi ý tham khảo. Với trường
+hợp chưa biết gói hiện tại, `can_upsell` vẫn là `false` có chủ ý và cần xác nhận
+thông tin trước khi đăng ký.
 
 ---
 
